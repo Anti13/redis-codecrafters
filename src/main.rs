@@ -1,6 +1,6 @@
 #![allow(unused_imports)]
 use std::{
-    io::Write,
+    io::{BufRead, BufReader, Write},
     net::{TcpListener, TcpStream},
 };
 
@@ -11,17 +11,22 @@ fn main() {
     let listener = TcpListener::bind("127.0.0.1:6379").unwrap();
     let response = "+PONG\r\n";
 
-    loop {
-        for stream in listener.incoming() {
-            match stream {
-                Ok(mut stream) => {
-                    println!("Accepted new connection");
+    for stream in listener.incoming() {
+        match stream {
+            Ok(mut stream) => {
+                println!("Accepted new connection");
 
-                    handle_connection(stream, response);
+                loop {
+                    let reader = BufReader::new(&stream);
+                    let http_request: Vec<_> = reader
+                        .lines()
+                        .map(|result| result.unwrap())
+                        .take_while(|line| !line.is_empty())
+                        .collect();
                 }
-                Err(e) => {
-                    println!("error: {}", e);
-                }
+            }
+            Err(e) => {
+                println!("error: {}", e);
             }
         }
     }
