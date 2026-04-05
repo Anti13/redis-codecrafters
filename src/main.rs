@@ -23,6 +23,8 @@ fn main() {
                         .map(|result| result.unwrap())
                         .take_while(|line| !line.is_empty())
                         .collect();
+
+                    handle_connection(stream, response);
                 }
             }
             Err(e) => {
