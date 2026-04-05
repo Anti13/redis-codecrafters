@@ -20,7 +20,7 @@ impl<'a> Parser<'a> {
 
     pub fn parse(&mut self) -> Option<RespFrame> {
         let prefix = *self.buffer.get(self.pos)?;
-        self.pos += 1;
+
         match prefix {
             b'*' => self.parse_array(),
             b'$' => self.parse_bulk_string(),
@@ -28,6 +28,7 @@ impl<'a> Parser<'a> {
         }
     }
     fn parse_array(&mut self) -> Option<RespFrame> {
+        self.pos += 1;
         let line = self.read_line()?;
         let array_length = std::str::from_utf8(line).ok()?.parse::<usize>().ok()?;
 
@@ -50,7 +51,7 @@ impl<'a> Parser<'a> {
         if &self.buffer[self.pos..self.pos + 2] != b"\r\n" {
             return None;
         }
-
+        self.pos += 2;
         Some(RespFrame::BulkString(result.to_vec()))
     }
 

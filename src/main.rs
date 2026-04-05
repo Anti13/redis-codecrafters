@@ -76,7 +76,7 @@ fn handle_array(stream: &mut TcpStream, parse_result: Option<RespFrame>) {
         match elements.as_slice() {
             [RespFrame::BulkString(cmd), RespFrame::BulkString(args)] => {
                 let command = String::from_utf8_lossy(cmd).to_uppercase();
-                let argument = String::from_utf8_lossy(args).to_uppercase();
+                let argument = String::from_utf8_lossy(args);
 
                 if command == "ECHO" {
                     let response = format!("${}{}{}\r\n", argument.len(), "\r\n", argument);
