@@ -42,6 +42,7 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_bulk_string(&mut self) -> Option<RespFrame> {
+        self.pos += 1;
         let line = self.read_line()?;
         let string_length = std::str::from_utf8(line).ok()?.parse::<usize>().ok()?;
 
@@ -51,6 +52,7 @@ impl<'a> Parser<'a> {
         if &self.buffer[self.pos..self.pos + 2] != b"\r\n" {
             return None;
         }
+
         self.pos += 2;
         Some(RespFrame::BulkString(result.to_vec()))
     }
