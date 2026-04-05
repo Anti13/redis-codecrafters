@@ -7,21 +7,19 @@ use std::{
 };
 
 fn main() {
-    // You can use print statements as follows for debugging, they'll be visible when running tests.
     println!("Logs from your program will appear here!");
 
     let listener = TcpListener::bind("127.0.0.1:6379").unwrap();
-    let response = "+PONG\r\n";
 
     for stream in listener.incoming() {
-        thread::spawn(|| handle_stream(response, stream));
+        thread::spawn(|| handle_stream(stream));
     }
 }
 
-fn handle_stream(response: &str, stream: Result<TcpStream, std::io::Error>) {
+fn handle_stream(stream: Result<TcpStream, std::io::Error>) {
     match stream {
-        Ok(mut stream) => {
-            handle_client(response, stream);
+        Ok(stream) => {
+            handle_connection(stream);
         }
         Err(e) => {
             println!("error: {}", e);
@@ -29,25 +27,48 @@ fn handle_stream(response: &str, stream: Result<TcpStream, std::io::Error>) {
     }
 }
 
-fn handle_client(response: &str, mut stream: TcpStream) {
+fn handle_connection(mut stream: TcpStream) {
     loop {
-        if let ControlFlow::Break(_) = read(&stream) {
-            break;
+        match read_line(&stream) {
+            Some(line) => {
+                handle_response(&mut stream, line.as_str());
+            }
+            _ => break,
         }
 
-        handle_connection(&mut stream, response);
+        //handle_response(&mut stream, response);
     }
 }
 
-fn read(stream: &TcpStream) -> ControlFlow<()> {
+fn read_line(stream: &TcpStream) -> Option<String> {
     let mut reader = BufReader::new(stream);
     let mut buffer = String::new();
     if reader.read_line(&mut buffer).is_err() {
-        return ControlFlow::Break(());
+        ()
     }
-    ControlFlow::Continue(())
+    Some(buffer)
 }
 
-fn handle_connection(stream: &mut TcpStream, response: &str) {
-    stream.write_all(response.as_bytes()).unwrap();
+fn handle_response(stream: &mut TcpStream, line: &str) {
+    parse_command(stream, line);
+}
+
+fn parse_command(stream: &mut TcpStream, line: &str) {
+    get_response(stream, line);
+}
+
+fn get_response(stream: &mut TcpStream, line: &str) {
+    match line.starts_with("ECHO") {
+        true => {
+            let len = line.len() - 5;
+            let substring: String = line.chars().skip(5).collect();
+
+            let result = format!("${}{}", len, substring);
+            stream.write_all(result.as_bytes()).unwrap();
+        }
+        false => {
+            const PONG_RESPONSE: &str = "+PONG\r\n";
+            stream.write_all(PONG_RESPONSE.as_bytes()).unwrap();
+        }
+    }
 }
