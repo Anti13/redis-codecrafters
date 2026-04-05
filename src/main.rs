@@ -1,6 +1,6 @@
 #![allow(unused_imports)]
 use std::{
-    io::{BufRead, BufReader, Write},
+    io::{BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
     ops::ControlFlow,
     thread,
@@ -31,15 +31,18 @@ fn handle_stream(stream: Result<TcpStream, std::io::Error>) {
 }
 
 fn handle_connection(mut stream: TcpStream) {
-    loop {
-        match read_line(&stream) {
-            Some(line) => {
-                handle_response(&mut stream, line.as_str());
-            }
-            _ => break,
-        }
+    let mut buffer = [0; 512]; // Create a byte buffer
 
-        //handle_response(&mut stream, response);
+    loop {
+        // Read raw bytes into the buffer
+        match stream.read(&mut buffer) {
+            Ok(0) => break, // Connection closed
+            Ok(n) => {
+                // Pass ONLY the bytes we actually read to the response handler
+                handle_response(&mut stream, &buffer[..n]);
+            }
+            Err(_) => break,
+        }
     }
 }
 
@@ -52,16 +55,16 @@ fn read_line(stream: &TcpStream) -> Option<String> {
     Some(buffer)
 }
 
-fn handle_response(stream: &mut TcpStream, line: &str) {
-    parse_command(stream, line);
+fn handle_response(stream: &mut TcpStream, data: &[u8]) {
+    parse_command(stream, data);
 }
 
-fn parse_command(stream: &mut TcpStream, line: &str) {
-    get_response(stream, line);
+fn parse_command(stream: &mut TcpStream, data: &[u8]) {
+    get_response(stream, data);
 }
 
-fn get_response(stream: &mut TcpStream, line: &str) {
-    let mut parser = Parser::new(line.as_bytes());
+fn get_response(stream: &mut TcpStream, data: &[u8]) {
+    let mut parser = Parser::new(data);
 
     let parse_result = parser.parse();
 
