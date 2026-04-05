@@ -11,15 +11,17 @@ fn main() {
     let listener = TcpListener::bind("127.0.0.1:6379").unwrap();
     let response = "+PONG\r\n";
 
-    for stream in listener.incoming() {
-        match stream {
-            Ok(mut stream) => {
-                println!("Accepted new connection");
+    loop {
+        for stream in listener.incoming() {
+            match stream {
+                Ok(mut stream) => {
+                    println!("Accepted new connection");
 
-                handle_connection(stream, response);
-            }
-            Err(e) => {
-                println!("error: {}", e);
+                    handle_connection(stream, response);
+                }
+                Err(e) => {
+                    println!("error: {}", e);
+                }
             }
         }
     }
