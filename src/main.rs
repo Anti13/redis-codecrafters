@@ -17,14 +17,13 @@ fn main() {
                 println!("Accepted new connection");
 
                 loop {
-                    let reader = BufReader::new(&stream);
-                    let http_request: Vec<_> = reader
-                        .lines()
-                        .map(|result| result.unwrap())
-                        .take_while(|line| !line.is_empty())
-                        .collect();
+                    let mut reader = BufReader::new(&stream);
+                    let mut buffer = String::new();
+                    if reader.read_line(&mut buffer).is_err() {
+                        break;
+                    }
 
-                    handle_connection(stream, response);
+                    handle_connection(&mut stream, response);
                 }
             }
             Err(e) => {
@@ -34,6 +33,6 @@ fn main() {
     }
 }
 
-fn handle_connection(mut stream: TcpStream, response: &str) {
+fn handle_connection(stream: &mut TcpStream, response: &str) {
     stream.write_all(response.as_bytes()).unwrap();
 }
