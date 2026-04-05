@@ -6,6 +6,9 @@ use std::{
     thread,
 };
 
+mod parser;
+use parser::{Parser, RespFrame};
+
 fn main() {
     println!("Logs from your program will appear here!");
 
@@ -58,17 +61,36 @@ fn parse_command(stream: &mut TcpStream, line: &str) {
 }
 
 fn get_response(stream: &mut TcpStream, line: &str) {
-    match line.starts_with("ECHO") {
-        true => {
-            let len = line.len() - 5;
-            let substring: String = line.chars().skip(5).collect();
+    let mut parser = Parser::new(line.as_bytes());
 
-            let result = format!("${}{}", len, substring);
-            stream.write_all(result.as_bytes()).unwrap();
-        }
-        false => {
-            const PONG_RESPONSE: &str = "+PONG\r\n";
-            stream.write_all(PONG_RESPONSE.as_bytes()).unwrap();
+    let parse_result = parser.parse();
+
+    handle_array(stream, parse_result);
+}
+
+fn handle_array(stream: &mut TcpStream, parse_result: Option<RespFrame>) {
+    if let Some(RespFrame::Array(elements)) = parse_result {
+        match elements.as_slice() {
+            [RespFrame::BulkString(cmd), RespFrame::BulkString(args)] => {
+                let command = String::from_utf8_lossy(cmd).to_uppercase();
+                let argument = String::from_utf8_lossy(args).to_uppercase();
+
+                if command == "ECHO" {
+                    let response = format!("${}{}{}\r\n", argument.len(), "\r\n", argument);
+                    stream.write_all(response.as_bytes()).unwrap();
+                }
+            }
+            [RespFrame::BulkString(cmd)] => {
+                let command = String::from_utf8_lossy(cmd).to_uppercase();
+
+                if command == "PING" {
+                    const PONG_RESPONSE: &str = "+PONG\r\n";
+                    stream.write_all(PONG_RESPONSE.as_bytes()).unwrap();
+                }
+            }
+            _ => {
+                stream.write_all(b"-ERR unknown command\r\n").unwrap();
+            }
         }
     }
 }
