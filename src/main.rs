@@ -20,7 +20,7 @@ fn main() {
 
     for stream in listener.incoming() {
         let database_clone = database.clone();
-        thread::spawn(|| handle_stream(stream, &database_clone));
+        thread::spawn(move || handle_stream(stream, &database_clone));
     }
 }
 
