@@ -3,6 +3,7 @@ use std::{
     io::{BufRead, BufReader, Write},
     net::{TcpListener, TcpStream},
     ops::ControlFlow,
+    thread,
 };
 
 fn main() {
@@ -13,22 +14,28 @@ fn main() {
     let response = "+PONG\r\n";
 
     for stream in listener.incoming() {
-        match stream {
-            Ok(mut stream) => {
-                println!("Accepted new connection");
+        thread::spawn(|| handle_stream(response, stream));
+    }
+}
 
-                loop {
-                    if let ControlFlow::Break(_) = read(&stream) {
-                        break;
-                    }
-
-                    handle_connection(&mut stream, response);
-                }
-            }
-            Err(e) => {
-                println!("error: {}", e);
-            }
+fn handle_stream(response: &str, stream: Result<TcpStream, std::io::Error>) {
+    match stream {
+        Ok(mut stream) => {
+            handle_client(response, stream);
         }
+        Err(e) => {
+            println!("error: {}", e);
+        }
+    }
+}
+
+fn handle_client(response: &str, mut stream: TcpStream) {
+    loop {
+        if let ControlFlow::Break(_) = read(&stream) {
+            break;
+        }
+
+        handle_connection(&mut stream, response);
     }
 }
 
