@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::error::Error;
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::sync::{Arc, Mutex};
@@ -8,7 +7,7 @@ use std::time::{Duration, Instant};
 use crate::parser::{Parser, RespFrame};
 
 #[derive(Clone)]
-struct Entry {
+pub struct Entry {
     data: String,
     expires: Option<Instant>,
 }
@@ -37,7 +36,7 @@ impl RedisServer {
                 Ok(0) => break, // Client disconnected
                 Ok(n) => {
                     let mut parser = Parser::new(&buffer[..n]);
-                    if let Some(frame) = parser.parse() {
+                    while let Some(frame) = parser.parse() {
                         self.execute_command(&mut stream, frame);
                     }
                 }
@@ -48,31 +47,25 @@ impl RedisServer {
 
     fn execute_command(&self, stream: &mut TcpStream, frame: RespFrame) {
         if let RespFrame::Array(elements) = frame {
-            match elements.as_slice() {
-                [RespFrame::BulkString(cmd)]
-                    if String::from_utf8_lossy(cmd).to_uppercase() == "SET" =>
-                {
-                    self.handle_set(stream, elements);
-                }
+            let command = if let Some(RespFrame::BulkString(cmd_bytes)) = elements.get(0) {
+                String::from_utf8_lossy(cmd_bytes).to_uppercase()
+            } else {
+                return;
+            };
 
-                [RespFrame::BulkString(cmd), RespFrame::BulkString(key)]
-                    if String::from_utf8_lossy(cmd).to_uppercase() == "GET" =>
-                {
-                    self.handle_get(stream, key);
+            match command.as_str() {
+                "SET" => self.handle_set(stream, elements),
+                "GET" => {
+                    if let Some(RespFrame::BulkString(key)) = elements.get(1) {
+                        self.handle_get(stream, key);
+                    }
                 }
-
-                [RespFrame::BulkString(cmd), RespFrame::BulkString(msg)]
-                    if String::from_utf8_lossy(cmd).to_uppercase() == "ECHO" =>
-                {
-                    self.handle_echo(stream, msg);
+                "ECHO" => {
+                    if let Some(RespFrame::BulkString(msg)) = elements.get(1) {
+                        self.handle_echo(stream, msg);
+                    }
                 }
-
-                [RespFrame::BulkString(cmd)]
-                    if String::from_utf8_lossy(cmd).to_uppercase() == "PING" =>
-                {
-                    self.handle_ping(stream);
-                }
-
+                "PING" => self.handle_ping(stream),
                 _ => {
                     let _ = stream.write_all(b"-ERR unknown command\r\n");
                 }
