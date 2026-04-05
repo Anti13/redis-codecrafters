@@ -2,6 +2,7 @@
 use std::{
     io::{BufRead, BufReader, Write},
     net::{TcpListener, TcpStream},
+    ops::ControlFlow,
 };
 
 fn main() {
@@ -17,9 +18,7 @@ fn main() {
                 println!("Accepted new connection");
 
                 loop {
-                    let mut reader = BufReader::new(&stream);
-                    let mut buffer = String::new();
-                    if reader.read_line(&mut buffer).is_err() {
+                    if let ControlFlow::Break(_) = read(&stream) {
                         break;
                     }
 
@@ -31,6 +30,15 @@ fn main() {
             }
         }
     }
+}
+
+fn read(stream: &TcpStream) -> ControlFlow<()> {
+    let mut reader = BufReader::new(stream);
+    let mut buffer = String::new();
+    if reader.read_line(&mut buffer).is_err() {
+        return ControlFlow::Break(());
+    }
+    ControlFlow::Continue(())
 }
 
 fn handle_connection(stream: &mut TcpStream, response: &str) {
