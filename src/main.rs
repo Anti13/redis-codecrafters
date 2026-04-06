@@ -1,26 +1,27 @@
 mod parser;
 mod redis_server;
 
-use std::net::TcpListener;
-use std::sync::Arc;
-use std::thread;
-
 use redis_server::RedisServer;
+use std::sync::Arc;
+use tokio::net::TcpListener;
 
-fn main() {
+#[tokio::main]
+async fn main() {
     println!("Redis server listening on 127.0.0.1:6379");
 
-    let listener = TcpListener::bind("127.0.0.1:6379").expect("Failed to bind to port");
+    let listener = TcpListener::bind("127.0.0.1:6379")
+        .await
+        .expect("Failed to bind to port");
 
     let server = Arc::new(RedisServer::new());
 
-    for stream in listener.incoming() {
-        match stream {
-            Ok(s) => {
+    loop {
+        match listener.accept().await {
+            Ok((s, _)) => {
                 let server_clone = Arc::clone(&server);
 
-                thread::spawn(move || {
-                    server_clone.handle_connection(s);
+                tokio::spawn(async move {
+                    server_clone.handle_connection(s).await;
                 });
             }
             Err(e) => {
