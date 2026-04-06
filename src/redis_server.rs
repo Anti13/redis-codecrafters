@@ -116,17 +116,18 @@ impl RedisServer {
 
     async fn handle_rpush(&self, stream: &mut TcpStream, elments: Vec<RespFrame>) {
         let mut args = elments.into_iter().skip(1);
-
+        let mut vec = Vec::new();
         let Some(RespFrame::BulkString(key_bytes)) = args.next() else {
             return;
         };
-        let Some(RespFrame::BulkString(value_bytes)) = args.next() else {
-            return;
-        };
+        while let Some(RespFrame::BulkString(value_bytes)) = args.next() {
+            let value = self.from_bytes_to_string(&value_bytes);
+            vec.push(value);
+        }
 
         let key = self.from_bytes_to_string(&key_bytes);
-        let value = self.from_bytes_to_string(&value_bytes);
         let mut items = 0;
+        let extend_items = vec.len();
 
         let _ = {
             let mut db = self.database.lock().unwrap();
@@ -134,13 +135,10 @@ impl RedisServer {
                 Some(entry) => {
                     if let RedisValue::List(list) = &mut entry.data {
                         items = list.len();
-                        list.push(value);
+                        list.extend(vec);
                     }
                 }
                 None => {
-                    let mut vec = Vec::new();
-                    vec.push(value);
-
                     db.insert(
                         key,
                         Entry {
@@ -151,7 +149,7 @@ impl RedisServer {
                 }
             }
         };
-        let result = format!(":+{}\r\n", items + 1);
+        let result = format!(":+{}\r\n", items + extend_items);
         let _ = stream.write_all(result.as_bytes()).await;
     }
 
