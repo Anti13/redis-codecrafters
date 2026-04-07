@@ -125,8 +125,8 @@ impl RedisServer {
         );
     }
 
-    async fn handle_rpush(&self, stream: &mut TcpStream, elements: Vec<RespFrame>) {
-        let args = elements.into_iter().skip(1);
+    async fn handle_rpush(&self, stream: &mut TcpStream, elments: Vec<RespFrame>) {
+        let args = elments.into_iter().skip(1);
         let mut vec = Vec::new();
 
         let key = match self.populate_rpush_arguments(args, &mut vec) {
@@ -157,77 +157,6 @@ impl RedisServer {
             vec.push(value);
         }
         Some(key)
-    }
-
-    async fn handle_lrange(&self, stream: &mut TcpStream, elements: Vec<RespFrame>) {
-        let args = elements.into_iter().skip(1);
-
-        if let Some((key, start, mut stop)) = self.populate_lrange_arguments(args) {
-            if start > stop {
-                write_empty_array(stream).await;
-                return;
-            }
-
-            let db = self.database.lock().unwrap();
-
-            match db.get(&key) {
-                Some(entry) => {
-                    if let RedisValue::List(vector) = &entry.data {
-                        if vector.len() <= start {
-                            write_empty_array(stream).await;
-                            return;
-                        }
-
-                        if stop >= vector.len() {
-                            stop = vector.len() - 1;
-                        }
-
-                        let result = self.prepare_lrange_response(start, stop, vector);
-                        let _ = stream.write_all(result.as_bytes()).await;
-                        return;
-                    }
-                }
-                None => {
-                    write_empty_array(stream).await;
-                    return;
-                }
-            }
-        }
-    }
-
-    fn prepare_lrange_response(&self, start: usize, stop: usize, vector: &Vec<String>) -> String {
-        let mut result = format!("*{}\r\n", stop - start + 1);
-        for i in start..=stop {
-            let item = &vector[i];
-            let formatted_item = &format!("${}\r\n{}\r\n", item.len(), item);
-            result.push_str(formatted_item);
-        }
-
-        result
-    }
-
-    fn populate_lrange_arguments(
-        &self,
-        mut args: std::iter::Skip<std::vec::IntoIter<RespFrame>>,
-    ) -> Option<(String, usize, usize)> {
-        let Some(RespFrame::BulkString(key_bytes)) = args.next() else {
-            return None;
-        };
-        let Some(RespFrame::BulkString(start_bytes)) = args.next() else {
-            return None;
-        };
-        let Some(RespFrame::BulkString(stop_bytes)) = args.next() else {
-            return None;
-        };
-
-        let key = self.from_bytes_to_string(&key_bytes);
-        let start = self.from_bytes_to_string(&start_bytes);
-        let stop = self.from_bytes_to_string(&stop_bytes);
-
-        let start = start.parse::<usize>().unwrap();
-        let stop = stop.parse::<usize>().unwrap();
-
-        Some((key, start, stop))
     }
 
     fn save_rpush_list(&self, vec: Vec<String>, key: String, existing_item_count: &mut usize) {
@@ -336,8 +265,79 @@ impl RedisServer {
         let response = format!("${}\r\n{}\r\n", data.len(), data);
         let _ = stream.write_all(response.as_bytes()).await;
     }
-}
 
-async fn write_empty_array(stream: &mut TcpStream) {
-    let _ = stream.write_all("*0\r\n".as_bytes()).await;
+    async fn handle_lrange(&self, stream: &mut TcpStream, elements: Vec<RespFrame>) {
+        let args = elements.into_iter().skip(1);
+
+        if let Some((key, start, mut stop)) = self.populate_lrange_arguments(args) {
+            if start > stop {
+                self.write_empty_array(stream).await;
+                return;
+            }
+
+            let db = self.database.lock().unwrap();
+
+            match db.get(&key) {
+                Some(entry) => {
+                    if let RedisValue::List(vector) = &entry.data {
+                        if vector.len() <= start {
+                            self.write_empty_array(stream).await;
+                            return;
+                        }
+
+                        if stop >= vector.len() {
+                            stop = vector.len() - 1;
+                        }
+
+                        let result = self.prepare_lrange_response(start, stop, vector);
+                        let _ = stream.write_all(result.as_bytes()).await;
+                        return;
+                    }
+                }
+                None => {
+                    self.write_empty_array(stream).await;
+                    return;
+                }
+            }
+        }
+    }
+
+    fn prepare_lrange_response(&self, start: usize, stop: usize, vector: &Vec<String>) -> String {
+        let mut result = format!("*{}\r\n", stop - start + 1);
+        for i in start..=stop {
+            let item = &vector[i];
+            let formatted_item = &format!("${}\r\n{}\r\n", item.len(), item);
+            result.push_str(formatted_item);
+        }
+
+        result
+    }
+
+    fn populate_lrange_arguments(
+        &self,
+        mut args: std::iter::Skip<std::vec::IntoIter<RespFrame>>,
+    ) -> Option<(String, usize, usize)> {
+        let Some(RespFrame::BulkString(key_bytes)) = args.next() else {
+            return None;
+        };
+        let Some(RespFrame::BulkString(start_bytes)) = args.next() else {
+            return None;
+        };
+        let Some(RespFrame::BulkString(stop_bytes)) = args.next() else {
+            return None;
+        };
+
+        let key = self.from_bytes_to_string(&key_bytes);
+        let start = self.from_bytes_to_string(&start_bytes);
+        let stop = self.from_bytes_to_string(&stop_bytes);
+
+        let start = start.parse::<usize>().unwrap();
+        let stop = stop.parse::<usize>().unwrap();
+
+        Some((key, start, stop))
+    }
+
+    async fn write_empty_array(&self, stream: &mut TcpStream) {
+        let _ = stream.write_all(b"*0\r\n").await;
+    }
 }

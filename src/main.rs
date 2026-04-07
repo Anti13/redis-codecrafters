@@ -21,7 +21,7 @@ async fn main() {
                 let server_clone = Arc::clone(&server);
 
                 tokio::spawn(async move {
-                    server_clone.handle_connection(s).await;
+                    server_clone.handle_connection(s);
                 });
             }
             Err(e) => {
