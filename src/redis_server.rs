@@ -323,6 +323,10 @@ impl RedisServer {
         if index >= 0 {
             index as usize
         } else {
+            if index.abs() > length as i32 {
+                return 0;
+            }
+
             (length as i32 + index) as usize
         }
     }
