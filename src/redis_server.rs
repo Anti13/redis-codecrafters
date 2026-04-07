@@ -71,6 +71,11 @@ impl RedisServer {
                         self.handle_get(stream, key).await;
                     }
                 }
+                "LLEN" => {
+                    if let Some(RespFrame::BulkString(key)) = elements.get(1) {
+                        self.handle_llen(stream, key).await;
+                    }
+                }
                 "RPUSH" => {
                     self.handle_push(stream, elements, PushOperation::Append)
                         .await
@@ -247,24 +252,10 @@ impl RedisServer {
         Ok(())
     }
 
-    async fn handle_get(&self, stream: &mut TcpStream, key: &[u8]) {
-        let k = self.from_bytes_to_string(key);
+    async fn handle_get(&self, stream: &mut TcpStream, key_bytes: &[u8]) {
+        let key = self.from_bytes_to_string(key_bytes);
 
-        // Critical: Scoped block to ensure MutexGuard is dropped before .await
-        let result = {
-            let mut db = self.database.lock().await;
-            match db.get(&k) {
-                Some(entry) => {
-                    if entry.is_expired() {
-                        db.remove(&k);
-                        None
-                    } else {
-                        Some(entry.data.clone())
-                    }
-                }
-                None => None,
-            }
-        };
+        let result = self.get_entry(key).await;
 
         match result {
             Some(RedisValue::Text(value)) => self.send_bulk_string(stream, &value).await,
@@ -277,6 +268,45 @@ impl RedisServer {
             }
             None => self.send_nil(stream).await,
         }
+    }
+
+    async fn handle_llen(&self, stream: &mut TcpStream, key_bytes: &[u8]) {
+        let key = self.from_bytes_to_string(key_bytes);
+        let result = self.get_entry(key).await;
+
+        match result {
+            Some(RedisValue::Text(_)) => {
+                let _ = stream
+                    .write_all(
+                        b"-WRONGTYPE Operation against a key holding the wrong kind of value\r\n",
+                    )
+                    .await;
+            }
+            Some(RedisValue::List(list)) => {
+                write_integer(stream, list.len() as i32).await;
+            }
+            None => {
+                write_integer(stream, 0).await;
+            }
+        }
+    }
+
+    async fn get_entry(&self, key: String) -> Option<RedisValue> {
+        let result = {
+            let mut db = self.database.lock().await;
+            match db.get(&key) {
+                Some(entry) => {
+                    if entry.is_expired() {
+                        db.remove(&key);
+                        None
+                    } else {
+                        Some(entry.data.clone())
+                    }
+                }
+                None => None,
+            }
+        };
+        result
     }
 
     async fn handle_echo(&self, stream: &mut TcpStream, msg: &[u8]) {
@@ -413,6 +443,11 @@ impl RedisServer {
     async fn write_empty_array(&self, stream: &mut TcpStream) {
         let _ = stream.write_all(b"*0\r\n").await;
     }
+}
+
+async fn write_integer(stream: &mut TcpStream, number: i32) {
+    let result = format!(":{}\r\n", number);
+    let _ = stream.write_all(result.as_bytes()).await;
 }
 
 async fn save_push(stream: &mut TcpStream, existing_item_count: usize, new_item_count: usize) {
