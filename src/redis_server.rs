@@ -12,6 +12,12 @@ enum RedisValue {
     List(Vec<String>),
 }
 
+#[derive(Clone, PartialEq)]
+enum PushOperation {
+    Append,
+    Prepend,
+}
+
 #[derive(Clone)]
 pub struct Entry {
     data: RedisValue,
@@ -65,7 +71,14 @@ impl RedisServer {
                         self.handle_get(stream, key).await;
                     }
                 }
-                "RPUSH" => self.handle_rpush(stream, elements).await,
+                "RPUSH" => {
+                    self.handle_push(stream, elements, PushOperation::Append)
+                        .await
+                }
+                "LPUSH" => {
+                    self.handle_push(stream, elements, PushOperation::Prepend)
+                        .await
+                }
                 "LRANGE" => self.handle_lrange(stream, elements).await,
                 "ECHO" => {
                     if let Some(RespFrame::BulkString(msg)) = elements.get(1) {
@@ -127,23 +140,27 @@ impl RedisServer {
         );
     }
 
-    async fn handle_rpush(&self, stream: &mut TcpStream, elments: Vec<RespFrame>) {
+    async fn handle_push(
+        &self,
+        stream: &mut TcpStream,
+        elments: Vec<RespFrame>,
+        operation: PushOperation,
+    ) {
         let args = elments.into_iter().skip(1);
         let mut vec = Vec::new();
 
         let key = match self.populate_rpush_arguments(args, &mut vec) {
             Some(value) => value,
-            None => return, //TODO() probably should error here
+            None => return,
         };
 
         let mut existing_item_count = 0;
         let new_item_count = vec.len();
 
-        self.save_rpush_list(vec, key, &mut existing_item_count)
+        self.save_push_list(vec, key, &mut existing_item_count, operation)
             .await;
 
-        let result = format!(":{}\r\n", existing_item_count + new_item_count);
-        let _ = stream.write_all(result.as_bytes()).await;
+        save_push(stream, existing_item_count, new_item_count).await;
     }
 
     fn populate_rpush_arguments(
@@ -162,26 +179,38 @@ impl RedisServer {
         Some(key)
     }
 
-    async fn save_rpush_list(
+    async fn save_push_list(
         &self,
-        vec: Vec<String>,
+        mut new_vector: Vec<String>,
         key: String,
         existing_item_count: &mut usize,
+        operation: PushOperation,
     ) {
         let _ = {
             let mut db = self.database.lock().await;
             match db.get_mut(&key) {
                 Some(entry) => {
-                    if let RedisValue::List(list) = &mut entry.data {
-                        *existing_item_count = list.len();
-                        list.extend(vec);
+                    if let RedisValue::List(existing_vector) = &mut entry.data {
+                        if operation == PushOperation::Append {
+                            *existing_item_count = existing_vector.len();
+                            existing_vector.extend(new_vector);
+                        } else {
+                            new_vector.reverse();
+                            new_vector.append(&mut std::mem::take(existing_vector));
+                            *existing_vector = new_vector;
+                            *existing_item_count = existing_vector.len();
+                        }
                     }
                 }
                 None => {
+                    if operation == PushOperation::Prepend {
+                        new_vector.reverse();
+                    }
+
                     db.insert(
                         key,
                         Entry {
-                            data: RedisValue::List(vec),
+                            data: RedisValue::List(new_vector),
                             expires: None,
                         },
                     );
@@ -277,12 +306,7 @@ impl RedisServer {
     async fn handle_lrange(&self, stream: &mut TcpStream, elements: Vec<RespFrame>) {
         let args = elements.into_iter().skip(1);
 
-        if let Some((key, start, mut stop)) = self.populate_lrange_arguments(args) {
-            // if start > stop {
-            //     self.write_empty_array(stream).await;
-            //     return;
-            // }
-
+        if let Some((key, start, stop)) = self.populate_lrange_arguments(args) {
             let db = self.database.lock().await;
 
             match db.get(&key) {
@@ -290,17 +314,10 @@ impl RedisServer {
                     if let RedisValue::List(vector) = &entry.data {
                         let (start, mut stop) = self.remap_indexes(start, stop, vector.len());
 
-                        if vector.len() <= start {
-                            self.write_empty_array(stream).await;
-                            return;
-                        }
-
-                        if stop >= vector.len() {
-                            stop = vector.len() - 1;
-                        }
-
-                        if start > stop {
-                            self.write_empty_array(stream).await;
+                        if !self
+                            .validate_lrange_parameters(stream, start, &mut stop, vector)
+                            .await
+                        {
                             return;
                         }
 
@@ -315,6 +332,28 @@ impl RedisServer {
                 }
             }
         }
+    }
+
+    async fn validate_lrange_parameters(
+        &self,
+        stream: &mut TcpStream,
+        start: usize,
+        stop: &mut usize,
+        vector: &Vec<String>,
+    ) -> bool {
+        if vector.len() <= start {
+            self.write_empty_array(stream).await;
+            return false;
+        }
+        if *stop >= vector.len() {
+            *stop = vector.len() - 1;
+        }
+
+        if start > *stop {
+            self.write_empty_array(stream).await;
+            return false;
+        }
+        true
     }
 
     fn remap_indexes(&self, start: i32, stop: i32, length: usize) -> (usize, usize) {
@@ -339,17 +378,9 @@ impl RedisServer {
     fn prepare_lrange_response(&self, start: usize, stop: usize, vector: &Vec<String>) -> String {
         let mut result = format!("*{}\r\n", stop - start + 1);
 
-        let mut index = start;
-        loop {
-            let item = &vector[index];
-            let formatted_item = &format!("${}\r\n{}\r\n", item.len(), item);
-            result.push_str(formatted_item);
-
-            if index == stop {
-                break;
-            }
-
-            index += 1;
+        for i in start..=stop {
+            let item = &vector[i];
+            result.push_str(&format!("${}\r\n{}\r\n", item.len(), item));
         }
 
         result
@@ -382,4 +413,9 @@ impl RedisServer {
     async fn write_empty_array(&self, stream: &mut TcpStream) {
         let _ = stream.write_all(b"*0\r\n").await;
     }
+}
+
+async fn save_push(stream: &mut TcpStream, existing_item_count: usize, new_item_count: usize) {
+    let result = format!(":{}\r\n", existing_item_count + new_item_count);
+    let _ = stream.write_all(result.as_bytes()).await;
 }
