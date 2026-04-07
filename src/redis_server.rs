@@ -196,9 +196,9 @@ impl RedisServer {
                             existing_vector.extend(new_vector);
                         } else {
                             new_vector.reverse();
+                            *existing_item_count = existing_vector.len();
                             new_vector.append(&mut std::mem::take(existing_vector));
                             *existing_vector = new_vector;
-                            *existing_item_count = existing_vector.len();
                         }
                     }
                 }
