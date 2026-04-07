@@ -139,7 +139,7 @@ impl RedisServer {
 
         self.save_rpush_list(vec, key, &mut existing_item_count);
 
-        let result = format!(":+{}\r\n", existing_item_count + new_item_count);
+        let result = format!(":{}\r\n", existing_item_count + new_item_count);
         let _ = stream.write_all(result.as_bytes()).await;
     }
 
