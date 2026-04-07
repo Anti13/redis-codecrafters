@@ -1,9 +1,10 @@
 use crate::parser::{Parser, RespFrame};
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
+use tokio::sync::Mutex;
 #[derive(Clone)]
 enum RedisValue {
     Text(String),
@@ -114,8 +115,8 @@ impl RedisServer {
         Some((key, value, expiration))
     }
 
-    fn save_set(&self, key: String, value: String, expiration: Option<u64>) {
-        let mut db = self.database.lock().unwrap();
+    async fn save_set(&self, key: String, value: String, expiration: Option<u64>) {
+        let mut db = self.database.lock().await;
         db.insert(
             key,
             Entry {
@@ -159,9 +160,14 @@ impl RedisServer {
         Some(key)
     }
 
-    fn save_rpush_list(&self, vec: Vec<String>, key: String, existing_item_count: &mut usize) {
+    async fn save_rpush_list(
+        &self,
+        vec: Vec<String>,
+        key: String,
+        existing_item_count: &mut usize,
+    ) {
         let _ = {
-            let mut db = self.database.lock().unwrap();
+            let mut db = self.database.lock().await;
             match db.get_mut(&key) {
                 Some(entry) => {
                     if let RedisValue::List(list) = &mut entry.data {
@@ -215,7 +221,7 @@ impl RedisServer {
 
         // Critical: Scoped block to ensure MutexGuard is dropped before .await
         let result = {
-            let mut db = self.database.lock().unwrap();
+            let mut db = self.database.lock().await;
             match db.get(&k) {
                 Some(entry) => {
                     if entry.is_expired() {
@@ -275,7 +281,7 @@ impl RedisServer {
                 return;
             }
 
-            let db = self.database.lock().unwrap();
+            let db = self.database.lock().await;
 
             match db.get(&key) {
                 Some(entry) => {
