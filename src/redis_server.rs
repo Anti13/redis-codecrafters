@@ -81,60 +81,90 @@ impl RedisServer {
     }
 
     async fn handle_set(&self, stream: &mut TcpStream, elments: Vec<RespFrame>) {
-        let mut args = elments.into_iter().skip(1);
-
-        let Some(RespFrame::BulkString(key_bytes)) = args.next() else {
-            return;
-        };
-        let Some(RespFrame::BulkString(value_bytes)) = args.next() else {
-            return;
+        let (key, value, expiration) = match self.parse_set_arguments(stream, elments).await {
+            Some(value) => value,
+            None => return,
         };
 
-        let key = self.from_bytes_to_string(&key_bytes);
-        let value = self.from_bytes_to_string(&value_bytes);
-
-        let mut expiration: Option<u64> = None;
-        if let Err(e) = self.parse_expiration(&mut args, &mut expiration) {
-            let _ = stream.write_all(e.as_bytes()).await;
-            return;
-        }
-
-        // Lock scope: MutexGuard must be dropped before the final write_all.await
-        {
-            let mut db = self.database.lock().unwrap();
-            db.insert(
-                key,
-                Entry {
-                    data: RedisValue::Text(value),
-                    expires: expiration.map(|dur| Instant::now() + Duration::from_millis(dur)),
-                },
-            );
-        }
+        self.save_set(key, value, expiration);
 
         let _ = stream.write_all(b"+OK\r\n").await;
     }
 
-    async fn handle_rpush(&self, stream: &mut TcpStream, elments: Vec<RespFrame>) {
+    async fn parse_set_arguments(
+        &self,
+        stream: &mut TcpStream,
+        elments: Vec<RespFrame>,
+    ) -> Option<(String, String, Option<u64>)> {
         let mut args = elments.into_iter().skip(1);
-        let mut vec = Vec::new();
         let Some(RespFrame::BulkString(key_bytes)) = args.next() else {
-            return;
+            return None;
         };
+        let Some(RespFrame::BulkString(value_bytes)) = args.next() else {
+            return None;
+        };
+        let key = self.from_bytes_to_string(&key_bytes);
+        let value = self.from_bytes_to_string(&value_bytes);
+        let mut expiration: Option<u64> = None;
+        if let Err(e) = self.parse_expiration(&mut args, &mut expiration) {
+            let _ = stream.write_all(e.as_bytes()).await;
+            return None;
+        }
+        Some((key, value, expiration))
+    }
+
+    fn save_set(&self, key: String, value: String, expiration: Option<u64>) {
+        let mut db = self.database.lock().unwrap();
+        db.insert(
+            key,
+            Entry {
+                data: RedisValue::Text(value),
+                expires: expiration.map(|dur| Instant::now() + Duration::from_millis(dur)),
+            },
+        );
+    }
+
+    async fn handle_rpush(&self, stream: &mut TcpStream, elments: Vec<RespFrame>) {
+        let args = elments.into_iter().skip(1);
+        let mut vec = Vec::new();
+
+        let key = match self.populate_rpush_arguments(args, &mut vec) {
+            Some(value) => value,
+            None => return, //TODO() probably should error here
+        };
+
+        let mut existing_item_count = 0;
+        let new_item_count = vec.len();
+
+        self.save_rpush_list(vec, key, &mut existing_item_count);
+
+        let result = format!(":+{}\r\n", existing_item_count + new_item_count);
+        let _ = stream.write_all(result.as_bytes()).await;
+    }
+
+    fn populate_rpush_arguments(
+        &self,
+        mut args: std::iter::Skip<std::vec::IntoIter<RespFrame>>,
+        vec: &mut Vec<String>,
+    ) -> Option<String> {
+        let Some(RespFrame::BulkString(key_bytes)) = args.next() else {
+            return None;
+        };
+        let key = self.from_bytes_to_string(&key_bytes);
         while let Some(RespFrame::BulkString(value_bytes)) = args.next() {
             let value = self.from_bytes_to_string(&value_bytes);
             vec.push(value);
         }
+        Some(key)
+    }
 
-        let key = self.from_bytes_to_string(&key_bytes);
-        let mut items = 0;
-        let extend_items = vec.len();
-
+    fn save_rpush_list(&self, vec: Vec<String>, key: String, existing_item_count: &mut usize) {
         let _ = {
             let mut db = self.database.lock().unwrap();
             match db.get_mut(&key) {
                 Some(entry) => {
                     if let RedisValue::List(list) = &mut entry.data {
-                        items = list.len();
+                        *existing_item_count = list.len();
                         list.extend(vec);
                     }
                 }
@@ -149,8 +179,6 @@ impl RedisServer {
                 }
             }
         };
-        let result = format!(":+{}\r\n", items + extend_items);
-        let _ = stream.write_all(result.as_bytes()).await;
     }
 
     fn parse_expiration(
