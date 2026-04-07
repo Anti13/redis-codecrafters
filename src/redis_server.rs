@@ -299,6 +299,11 @@ impl RedisServer {
                             stop = vector.len() - 1;
                         }
 
+                        if start > stop {
+                            self.write_empty_array(stream).await;
+                            return;
+                        }
+
                         let result = self.prepare_lrange_response(start, stop, vector);
                         let _ = stream.write_all(result.as_bytes()).await;
                         return;
