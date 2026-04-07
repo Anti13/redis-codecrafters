@@ -1,5 +1,6 @@
 use crate::parser::{Parser, RespFrame};
 use std::collections::HashMap;
+use std::ops::Index;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -277,16 +278,18 @@ impl RedisServer {
         let args = elements.into_iter().skip(1);
 
         if let Some((key, start, mut stop)) = self.populate_lrange_arguments(args) {
-            if start > stop {
-                self.write_empty_array(stream).await;
-                return;
-            }
+            // if start > stop {
+            //     self.write_empty_array(stream).await;
+            //     return;
+            // }
 
             let db = self.database.lock().await;
 
             match db.get(&key) {
                 Some(entry) => {
                     if let RedisValue::List(vector) = &entry.data {
+                        let (start, mut stop) = self.remap_indexes(start, stop, vector.len());
+
                         if vector.len() <= start {
                             self.write_empty_array(stream).await;
                             return;
@@ -309,12 +312,37 @@ impl RedisServer {
         }
     }
 
+    fn remap_indexes(&self, start: usize, stop: usize, length: usize) -> (usize, usize) {
+        (
+            self.get_index(start as i32, length),
+            self.get_index(stop as i32, length),
+        )
+    }
+
+    fn get_index(&self, index: i32, length: usize) -> usize {
+        if index >= 0 {
+            index as usize
+        } else {
+            (length as i32 + index) as usize
+        }
+    }
+
     fn prepare_lrange_response(&self, start: usize, stop: usize, vector: &Vec<String>) -> String {
         let mut result = format!("*{}\r\n", stop - start + 1);
-        for i in start..=stop {
-            let item = &vector[i];
+        let len = vector.len();
+
+        let mut index = start;
+        loop {
+            let item = &vector[index];
             let formatted_item = &format!("${}\r\n{}\r\n", item.len(), item);
             result.push_str(formatted_item);
+
+            if index == stop {
+                break;
+            }
+
+            index += 1;
+            index = index % len;
         }
 
         result
