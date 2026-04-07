@@ -329,7 +329,6 @@ impl RedisServer {
 
     fn prepare_lrange_response(&self, start: usize, stop: usize, vector: &Vec<String>) -> String {
         let mut result = format!("*{}\r\n", stop - start + 1);
-        let len = vector.len();
 
         let mut index = start;
         loop {
@@ -342,7 +341,6 @@ impl RedisServer {
             }
 
             index += 1;
-            index = index % len;
         }
 
         result
