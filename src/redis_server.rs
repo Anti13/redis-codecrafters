@@ -312,7 +312,7 @@ impl RedisServer {
         }
     }
 
-    fn remap_indexes(&self, start: usize, stop: usize, length: usize) -> (usize, usize) {
+    fn remap_indexes(&self, start: i32, stop: i32, length: usize) -> (usize, usize) {
         (
             self.get_index(start as i32, length),
             self.get_index(stop as i32, length),
@@ -351,7 +351,7 @@ impl RedisServer {
     fn populate_lrange_arguments(
         &self,
         mut args: std::iter::Skip<std::vec::IntoIter<RespFrame>>,
-    ) -> Option<(String, usize, usize)> {
+    ) -> Option<(String, i32, i32)> {
         let Some(RespFrame::BulkString(key_bytes)) = args.next() else {
             return None;
         };
@@ -366,8 +366,8 @@ impl RedisServer {
         let start = self.from_bytes_to_string(&start_bytes);
         let stop = self.from_bytes_to_string(&stop_bytes);
 
-        let start = start.parse::<usize>().unwrap();
-        let stop = stop.parse::<usize>().unwrap();
+        let start = start.parse::<i32>().unwrap();
+        let stop = stop.parse::<i32>().unwrap();
 
         Some((key, start, stop))
     }
