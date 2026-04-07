@@ -88,7 +88,7 @@ impl RedisServer {
             None => return,
         };
 
-        self.save_set(key, value, expiration);
+        self.save_set(key, value, expiration).await;
 
         let _ = stream.write_all(b"+OK\r\n").await;
     }
@@ -138,7 +138,8 @@ impl RedisServer {
         let mut existing_item_count = 0;
         let new_item_count = vec.len();
 
-        self.save_rpush_list(vec, key, &mut existing_item_count);
+        self.save_rpush_list(vec, key, &mut existing_item_count)
+            .await;
 
         let result = format!(":{}\r\n", existing_item_count + new_item_count);
         let _ = stream.write_all(result.as_bytes()).await;
