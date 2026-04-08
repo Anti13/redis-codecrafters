@@ -1,6 +1,6 @@
 use crate::parser::{Parser, RespFrame};
 use std::collections::HashMap;
-use std::ops::Index;
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -9,7 +9,7 @@ use tokio::sync::Mutex;
 #[derive(Clone)]
 enum RedisValue {
     Text(String),
-    List(Vec<String>),
+    List(VecDeque<String>),
 }
 
 #[derive(Clone, PartialEq)]
@@ -69,6 +69,11 @@ impl RedisServer {
                 "GET" => {
                     if let Some(RespFrame::BulkString(key)) = elements.get(1) {
                         self.handle_get(stream, key).await;
+                    }
+                }
+                "LPOP" => {
+                    if let Some(RespFrame::BulkString(key)) = elements.get(1) {
+                        self.handle_lpop(stream, key).await;
                     }
                 }
                 "LLEN" => {
@@ -152,7 +157,7 @@ impl RedisServer {
         operation: PushOperation,
     ) {
         let args = elments.into_iter().skip(1);
-        let mut vec = Vec::new();
+        let mut vec = VecDeque::new();
 
         let key = match self.populate_rpush_arguments(args, &mut vec) {
             Some(value) => value,
@@ -165,13 +170,14 @@ impl RedisServer {
         self.save_push_list(vec, key, &mut existing_item_count, operation)
             .await;
 
-        save_push(stream, existing_item_count, new_item_count).await;
+        self.save_push(stream, existing_item_count, new_item_count)
+            .await;
     }
 
     fn populate_rpush_arguments(
         &self,
         mut args: std::iter::Skip<std::vec::IntoIter<RespFrame>>,
-        vec: &mut Vec<String>,
+        vec: &mut VecDeque<String>,
     ) -> Option<String> {
         let Some(RespFrame::BulkString(key_bytes)) = args.next() else {
             return None;
@@ -179,14 +185,14 @@ impl RedisServer {
         let key = self.from_bytes_to_string(&key_bytes);
         while let Some(RespFrame::BulkString(value_bytes)) = args.next() {
             let value = self.from_bytes_to_string(&value_bytes);
-            vec.push(value);
+            vec.push_back(value);
         }
         Some(key)
     }
 
     async fn save_push_list(
         &self,
-        mut new_vector: Vec<String>,
+        mut new_vector: VecDeque<String>,
         key: String,
         existing_item_count: &mut usize,
         operation: PushOperation,
@@ -200,7 +206,7 @@ impl RedisServer {
                             *existing_item_count = existing_vector.len();
                             existing_vector.extend(new_vector);
                         } else {
-                            new_vector.reverse();
+                            new_vector.make_contiguous().reverse();
                             *existing_item_count = existing_vector.len();
                             new_vector.append(&mut std::mem::take(existing_vector));
                             *existing_vector = new_vector;
@@ -209,7 +215,7 @@ impl RedisServer {
                 }
                 None => {
                     if operation == PushOperation::Prepend {
-                        new_vector.reverse();
+                        new_vector.make_contiguous().reverse();
                     }
 
                     db.insert(
@@ -253,9 +259,7 @@ impl RedisServer {
     }
 
     async fn handle_get(&self, stream: &mut TcpStream, key_bytes: &[u8]) {
-        let key = self.from_bytes_to_string(key_bytes);
-
-        let result = self.get_entry(key).await;
+        let result = self.get_redis_value(key_bytes).await;
 
         match result {
             Some(RedisValue::Text(value)) => self.send_bulk_string(stream, &value).await,
@@ -270,23 +274,50 @@ impl RedisServer {
         }
     }
 
-    async fn handle_llen(&self, stream: &mut TcpStream, key_bytes: &[u8]) {
+    async fn get_redis_value(&self, key_bytes: &[u8]) -> Option<RedisValue> {
         let key = self.from_bytes_to_string(key_bytes);
         let result = self.get_entry(key).await;
+        result
+    }
+
+    async fn handle_llen(&self, stream: &mut TcpStream, key_bytes: &[u8]) {
+        let result = self.get_redis_value(key_bytes).await;
 
         match result {
             Some(RedisValue::Text(_)) => {
-                let _ = stream
-                    .write_all(
-                        b"-WRONGTYPE Operation against a key holding the wrong kind of value\r\n",
-                    )
-                    .await;
+                self.write_wrong_value_type(stream).await;
             }
             Some(RedisValue::List(list)) => {
-                write_integer(stream, list.len() as i32).await;
+                self.write_integer(stream, list.len() as i32).await;
             }
             None => {
-                write_integer(stream, 0).await;
+                self.write_integer(stream, 0).await;
+            }
+        }
+    }
+
+    async fn handle_lpop(&self, stream: &mut TcpStream, key_bytes: &[u8]) {
+        let result = self.get_redis_value(key_bytes).await;
+
+        match result {
+            Some(RedisValue::Text(_)) => {
+                self.write_wrong_value_type(stream).await;
+            }
+            Some(RedisValue::List(mut list)) => {
+                if list.is_empty() {
+                    self.write_null_bulk_string(stream).await;
+                } else {
+                    let item = list.pop_front();
+
+                    if let Some(item) = item {
+                        self.write_string(stream, item).await;
+                    } else {
+                        self.write_null_bulk_string(stream).await;
+                    }
+                }
+            }
+            None => {
+                self.write_null_bulk_string(stream).await;
             }
         }
     }
@@ -369,7 +400,7 @@ impl RedisServer {
         stream: &mut TcpStream,
         start: usize,
         stop: &mut usize,
-        vector: &Vec<String>,
+        vector: &VecDeque<String>,
     ) -> bool {
         if vector.len() <= start {
             self.write_empty_array(stream).await;
@@ -405,7 +436,12 @@ impl RedisServer {
         }
     }
 
-    fn prepare_lrange_response(&self, start: usize, stop: usize, vector: &Vec<String>) -> String {
+    fn prepare_lrange_response(
+        &self,
+        start: usize,
+        stop: usize,
+        vector: &VecDeque<String>,
+    ) -> String {
         let mut result = format!("*{}\r\n", stop - start + 1);
 
         for i in start..=stop {
@@ -443,14 +479,34 @@ impl RedisServer {
     async fn write_empty_array(&self, stream: &mut TcpStream) {
         let _ = stream.write_all(b"*0\r\n").await;
     }
-}
 
-async fn write_integer(stream: &mut TcpStream, number: i32) {
-    let result = format!(":{}\r\n", number);
-    let _ = stream.write_all(result.as_bytes()).await;
-}
+    async fn write_integer(&self, stream: &mut TcpStream, number: i32) {
+        let result = format!(":{}\r\n", number);
+        let _ = stream.write_all(result.as_bytes()).await;
+    }
 
-async fn save_push(stream: &mut TcpStream, existing_item_count: usize, new_item_count: usize) {
-    let result = format!(":{}\r\n", existing_item_count + new_item_count);
-    let _ = stream.write_all(result.as_bytes()).await;
+    async fn write_string(&self, stream: &mut TcpStream, s: String) {
+        let result = format!("${}\r\n{\r\n}", s.len(), s);
+        let _ = stream.write_all(result.as_bytes()).await;
+    }
+
+    async fn write_null_bulk_string(&self, stream: &mut TcpStream) {
+        let _ = stream.write_all(b"$-1\r\n").await;
+    }
+
+    async fn save_push(
+        &self,
+        stream: &mut TcpStream,
+        existing_item_count: usize,
+        new_item_count: usize,
+    ) {
+        let result = format!(":{}\r\n", existing_item_count + new_item_count);
+        let _ = stream.write_all(result.as_bytes()).await;
+    }
+
+    async fn write_wrong_value_type(&self, stream: &mut TcpStream) {
+        let _ = stream
+            .write_all(b"-WRONGTYPE Operation against a key holding the wrong kind of value\r\n")
+            .await;
+    }
 }
