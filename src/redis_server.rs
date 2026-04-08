@@ -296,36 +296,58 @@ impl RedisServer {
         }
     }
 
-    async fn handle_lpop(&self, stream: &mut TcpStream, key_bytes: &[u8]) {
-        let result = self.get_redis_value(key_bytes).await;
+    async fn lpop_from_list(&self, key: String) -> Result<Option<String>, ()> {
+        let mut db = self.database.lock().await;
+        let external_entry = db.get_mut(&key);
+        let entry = match external_entry {
+            None => return Ok(None),
+            Some(entry) => {
+                if entry.is_expired() {
+                    db.remove(&key);
+                    return Ok(None);
+                }
+                entry
+            }
+        };
 
-        match result {
-            Some(RedisValue::Text(_)) => {
+        match &mut entry.data {
+            RedisValue::List(list) => {
+                let item = list.pop_front();
+
+                if list.is_empty() {
+                    db.remove(&key);
+                }
+
+                Ok(item)
+            }
+            RedisValue::Text(_) => Err(()),
+        }
+    }
+
+    async fn handle_lpop(&self, stream: &mut TcpStream, key_bytes: &[u8]) {
+        let key = self.from_bytes_to_string(key_bytes);
+
+        let lpop_result = self.lpop_from_list(key).await;
+
+        match lpop_result {
+            Err(_) => {
                 self.write_wrong_value_type(stream).await;
             }
-            Some(RedisValue::List(mut list)) => {
-                if list.is_empty() {
+            Ok(something) => match something {
+                None => {
                     self.write_null_bulk_string(stream).await;
-                } else {
-                    let item = list.pop_front();
-
-                    if let Some(item) = item {
-                        self.write_string(stream, item).await;
-                    } else {
-                        self.write_null_bulk_string(stream).await;
-                    }
                 }
-            }
-            None => {
-                self.write_null_bulk_string(stream).await;
-            }
+                Some(item) => {
+                    self.write_string(stream, item).await;
+                }
+            },
         }
     }
 
     async fn get_entry(&self, key: String) -> Option<RedisValue> {
         let result = {
             let mut db = self.database.lock().await;
-            match db.get(&key) {
+            match db.get_mut(&key) {
                 Some(entry) => {
                     if entry.is_expired() {
                         db.remove(&key);
