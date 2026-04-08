@@ -486,7 +486,7 @@ impl RedisServer {
     }
 
     async fn write_string(&self, stream: &mut TcpStream, s: String) {
-        let result = format!("${}\r\n{\r\n}", s.len(), s);
+        let result = format!("${}\r\n{}\r\n", s.len(), s);
         let _ = stream.write_all(result.as_bytes()).await;
     }
 
