@@ -73,7 +73,7 @@ impl RedisServer {
                 }
                 "LPOP" => {
                     if let Some(RespFrame::BulkString(key)) = elements.get(1) {
-                        self.handle_lpop(stream, key).await;
+                        self.handle_lpop(stream, elements).await;
                     }
                 }
                 "LLEN" => {
@@ -153,10 +153,10 @@ impl RedisServer {
     async fn handle_push(
         &self,
         stream: &mut TcpStream,
-        elments: Vec<RespFrame>,
+        elements: Vec<RespFrame>,
         operation: PushOperation,
     ) {
-        let args = elments.into_iter().skip(1);
+        let args = elements.into_iter().skip(1);
         let mut vec = VecDeque::new();
 
         let key = match self.populate_rpush_arguments(args, &mut vec) {
@@ -296,38 +296,66 @@ impl RedisServer {
         }
     }
 
-    async fn lpop_from_list(&self, key: String) -> Result<Option<String>, ()> {
+    async fn lpop_from_list(
+        &self,
+        key: String,
+        lpop_count: usize,
+    ) -> Result<Option<Vec<String>>, ()> {
         let mut db = self.database.lock().await;
-        let external_entry = db.get_mut(&key);
-        let entry = match external_entry {
-            None => return Ok(None),
-            Some(entry) => {
-                if entry.is_expired() {
-                    db.remove(&key);
-                    return Ok(None);
+
+        if let Some(entry) = db.get_mut(&key) {
+            if entry.is_expired() {
+                db.remove(&key);
+                return Ok(None);
+            }
+        } else {
+            return Ok(None);
+        }
+
+        let (items, should_remove) = {
+            let entry = db.get_mut(&key).ok_or(())?;
+            match &mut entry.data {
+                RedisValue::List(list) => {
+                    let mut vec = Vec::new();
+                    for _ in 0..lpop_count {
+                        if let Some(item) = list.pop_front() {
+                            vec.push(item);
+                        } else {
+                            break;
+                        }
+                    }
+                    (vec, list.is_empty())
                 }
-                entry
+                RedisValue::Text(_) => return Err(()),
             }
         };
 
-        match &mut entry.data {
-            RedisValue::List(list) => {
-                let item = list.pop_front();
+        if should_remove {
+            db.remove(&key);
+        }
 
-                if list.is_empty() {
-                    db.remove(&key);
-                }
-
-                Ok(item)
-            }
-            RedisValue::Text(_) => Err(()),
+        if items.is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some(items))
         }
     }
 
-    async fn handle_lpop(&self, stream: &mut TcpStream, key_bytes: &[u8]) {
-        let key = self.from_bytes_to_string(key_bytes);
+    async fn handle_lpop(&self, stream: &mut TcpStream, elements: Vec<RespFrame>) {
+        let mut args = elements.into_iter().skip(1);
+        let mut lpop_count = 1;
+        let Some(RespFrame::BulkString(key_bytes)) = args.next() else {
+            return;
+        };
 
-        let lpop_result = self.lpop_from_list(key).await;
+        if let Some(RespFrame::BulkString(count_bytes)) = args.next() {
+            let count = self.from_bytes_to_string(&count_bytes);
+            lpop_count = count.parse::<usize>().unwrap();
+        }
+
+        let key = self.from_bytes_to_string(&key_bytes);
+
+        let lpop_result = self.lpop_from_list(key, lpop_count).await;
 
         match lpop_result {
             Err(_) => {
@@ -337,8 +365,12 @@ impl RedisServer {
                 None => {
                     self.write_null_bulk_string(stream).await;
                 }
-                Some(item) => {
-                    self.write_string(stream, item).await;
+                Some(vec) => {
+                    if vec.len() == 1 {
+                        self.write_string(stream, &vec[0]).await;
+                    } else {
+                        self.write_resp_array(stream, vec).await;
+                    }
                 }
             },
         }
@@ -507,7 +539,19 @@ impl RedisServer {
         let _ = stream.write_all(result.as_bytes()).await;
     }
 
-    async fn write_string(&self, stream: &mut TcpStream, s: String) {
+    async fn write_resp_array(&self, stream: &mut TcpStream, vec: Vec<String>) {
+        let mut result = format!("*{}\r\n", vec.len());
+
+        for item in vec {
+            let item_result = format!("${}\r\n{}\r\n", item.len(), item);
+
+            result.push_str(&item_result);
+        }
+
+        let _ = stream.write_all(result.as_bytes()).await;
+    }
+
+    async fn write_string(&self, stream: &mut TcpStream, s: &String) {
         let result = format!("${}\r\n{}\r\n", s.len(), s);
         let _ = stream.write_all(result.as_bytes()).await;
     }
