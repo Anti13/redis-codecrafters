@@ -2,7 +2,7 @@
 pub enum RespFrame {
     Array(Vec<RespFrame>),
     BulkString(Vec<u8>),
-    Error(String),
+    Error,
 }
 
 pub struct Parser<'a> {
@@ -24,7 +24,7 @@ impl<'a> Parser<'a> {
         match prefix {
             b'*' => self.parse_array(),
             b'$' => self.parse_bulk_string(),
-            _ => Some(RespFrame::Error("Error parsing Resp".to_string())),
+            _ => Some(RespFrame::Error),
         }
     }
     fn parse_array(&mut self) -> Option<RespFrame> {
@@ -46,10 +46,10 @@ impl<'a> Parser<'a> {
         let line = self.read_line()?;
         let string_length = std::str::from_utf8(line).ok()?.parse::<usize>().ok()?;
 
-        let result = &self.buffer[self.pos..self.pos + string_length];
+        let result = self.buffer.get(self.pos..self.pos + string_length)?;
         self.pos += string_length;
 
-        if &self.buffer[self.pos..self.pos + 2] != b"\r\n" {
+        if self.buffer.get(self.pos..self.pos + 2) != Some(b"\r\n" as &[u8]) {
             return None;
         }
 
